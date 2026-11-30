@@ -1,9 +1,12 @@
 package dev.verlorenrise.grounditemtimer;
 
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
@@ -16,8 +19,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.ItemMergeEvent;
-import org.bukkit.event.entity.ItemSpawnEvent;
-import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -26,7 +27,7 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
     private static final long COUNTDOWN_MILLIS = 60_000L;
     private static final double LABEL_HEIGHT = 0.55;
 
-    private final Map<UUID, Item> pending = new HashMap<>();
+    private final Queue<Item> pending = new ArrayDeque<>();
     private final Map<UUID, Countdown> countdowns = new HashMap<>();
     private NamespacedKey deadlineKey;
     private BukkitTask tickTask;
@@ -37,7 +38,7 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
         getServer().getPluginManager().registerEvents(this, this);
         for (World world : getServer().getWorlds()) {
             for (Item item : world.getEntitiesByClass(Item.class)) {
-                track(item);
+                pending.add(item);
             }
         }
         tickTask = getServer().getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
@@ -55,17 +56,10 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
         pending.clear();
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onItemSpawn(ItemSpawnEvent event) {
-        track(event.getEntity());
-    }
-
-    @EventHandler
-    public void onEntitiesLoad(EntitiesLoadEvent event) {
-        for (var entity : event.getEntities()) {
-            if (entity instanceof Item item) {
-                track(item);
-            }
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEntityAddedToWorld(EntityAddToWorldEvent event) {
+        if (event.getEntity() instanceof Item item) {
+            pending.add(item);
         }
     }
 
@@ -77,16 +71,14 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
         }
     }
 
-    private void track(Item item) {
-        pending.put(item.getUniqueId(), item);
-    }
-
     private Long deadline(Item item) {
         return item.getPersistentDataContainer().get(deadlineKey, PersistentDataType.LONG);
     }
 
     private void registerPendingItems() {
-        pending.forEach((id, item) -> {
+        Item item;
+        while ((item = pending.poll()) != null) {
+            UUID id = item.getUniqueId();
             Countdown current = countdowns.get(id);
             if (current == null || current.item != item) {
                 if (current != null) {
@@ -95,8 +87,7 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
                 Long savedDeadline = deadline(item);
                 countdowns.put(id, new Countdown(item, savedDeadline == null ? 0L : savedDeadline));
             }
-        });
-        pending.clear();
+        }
     }
 
     private void tick() {
