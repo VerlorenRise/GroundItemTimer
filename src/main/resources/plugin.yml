@@ -1,6 +1,6 @@
 name: GroundItemTimer
-version: '0.0.1'
+version: '0.1.0'
 main: dev.verlorenrise.grounditemtimer.GroundItemTimerPlugin
 api-version: '26.2'
 author: VerlorenRise
-description: Displays a 60-second countdown above dropped items after they land.
+description: Displays configurable despawn countdowns for dropped items.
