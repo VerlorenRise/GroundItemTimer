@@ -6,7 +6,7 @@
 
     <groupId>dev.verlorenrise</groupId>
     <artifactId>ground-item-timer</artifactId>
-    <version>0.0.1</version>
+    <version>0.1.0</version>
 
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
