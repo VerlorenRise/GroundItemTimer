@@ -21,29 +21,37 @@ import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityRemoveEvent;
 import org.bukkit.event.entity.ItemDespawnEvent;
 import org.bukkit.event.entity.ItemMergeEvent;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 public final class GroundItemTimerPlugin extends JavaPlugin implements Listener {
     private static final long TICKS_PER_SECOND = 20L;
-    private static final long NOT_LANDED = -1L;
+    private static final long NOT_STARTED = -1L;
     private static final double LABEL_HEIGHT = 0.55;
 
     private final Queue<Item> pending = new ArrayDeque<>();
     private final Map<UUID, Countdown> countdowns = new HashMap<>();
     private final Map<Material, Long> materialLifetimes = new EnumMap<>(Material.class);
-    private NamespacedKey elapsedTicksKey;
+    private NamespacedKey activeTicksKey;
+    private NamespacedKey legacyElapsedKey;
+    private PersistentDataContainer waitingTimes;
     private long labelDelayTicks;
     private long defaultLifetimeTicks;
     private BukkitTask tickTask;
 
     @Override
     public void onEnable() {
-        elapsedTicksKey = new NamespacedKey(this, "elapsed_ticks");
+        activeTicksKey = new NamespacedKey(this, "active_ticks");
+        legacyElapsedKey = new NamespacedKey(this, "elapsed_ticks");
+        // Keep passive observations outside the item so vanilla can merge or remove it freely.
+        waitingTimes = getServer().getWorlds().getFirst().getPersistentDataContainer();
         saveDefaultConfig();
+        addMissingMaterials();
         loadTimers();
         getServer().getPluginManager().registerEvents(this, this);
         for (World world : getServer().getWorlds()) {
@@ -75,16 +83,43 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onItemMerge(ItemMergeEvent event) {
-        // Merging matching timers cannot shorten or extend either stack's lifetime.
-        if (elapsedTicks(event.getEntity()) != elapsedTicks(event.getTarget())) {
+        long source = activeTicks(event.getEntity());
+        long target = activeTicks(event.getTarget());
+        if (source != NOT_STARTED && target != NOT_STARTED && source != target) {
             event.setCancelled(true);
         }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onItemDespawn(ItemDespawnEvent event) {
-        if (elapsedTicks(event.getEntity()) != NOT_LANDED) {
+        if (activeTicks(event.getEntity()) != NOT_STARTED) {
             event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onItemRemoved(EntityRemoveEvent event) {
+        if (event.getEntity() instanceof Item item && event.getCause() != EntityRemoveEvent.Cause.UNLOAD) {
+            waitingTimes.remove(waitingKey(item));
+        }
+    }
+
+    private NamespacedKey waitingKey(Item item) {
+        return new NamespacedKey(this, "waiting/" + item.getUniqueId());
+    }
+
+    private void addMissingMaterials() {
+        ConfigurationSection defaults = getConfig().getDefaults().getConfigurationSection("materials");
+        boolean changed = false;
+        for (String material : defaults.getKeys(false)) {
+            String path = "materials." + material;
+            if (!getConfig().contains(path, true)) {
+                getConfig().set(path, defaults.get(material));
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveConfig();
         }
     }
 
@@ -115,9 +150,9 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
         return fallback;
     }
 
-    private long elapsedTicks(Item item) {
+    private long activeTicks(Item item) {
         return item.getPersistentDataContainer().getOrDefault(
-                elapsedTicksKey, PersistentDataType.LONG, NOT_LANDED);
+                activeTicksKey, PersistentDataType.LONG, NOT_STARTED);
     }
 
     private void registerPendingItems() {
@@ -129,7 +164,7 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
                 if (current != null) {
                     current.removeLabel();
                 }
-                countdowns.put(id, new Countdown(item, elapsedTicks(item)));
+                countdowns.put(id, new Countdown(item));
             }
         }
     }
@@ -152,13 +187,13 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
                 continue;
             }
 
-            if (countdown.elapsedTicks == NOT_LANDED && !item.isOnGround()) {
+            if (countdown.activeTicks == NOT_STARTED && !countdown.readyToShow()) {
                 continue;
             }
 
-            countdown.elapsedTicks++;
             long lifetime = materialLifetimes.getOrDefault(item.getItemStack().getType(), defaultLifetimeTicks);
-            long remainingTicks = lifetime - countdown.elapsedTicks;
+            long nextTicks = countdown.activeTicks + 1;
+            long remainingTicks = lifetime - nextTicks;
             if (remainingTicks <= 0L) {
                 iterator.remove();
                 countdown.removeLabel();
@@ -166,25 +201,56 @@ public final class GroundItemTimerPlugin extends JavaPlugin implements Listener 
                 continue;
             }
 
-            // The entity's saved data travels with it when the chunk unloads.
-            item.getPersistentDataContainer().set(elapsedTicksKey, PersistentDataType.LONG, countdown.elapsedTicks);
-            if (countdown.elapsedTicks >= labelDelayTicks) {
-                int seconds = (int) ((remainingTicks + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
-                countdown.show(seconds);
+            int seconds = (int) ((remainingTicks + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
+            countdown.show(seconds);
+            if (nextTicks == 0) {
+                waitingTimes.remove(countdown.waitingKey);
             }
+            if (countdown.hasLegacyTimer) {
+                item.getPersistentDataContainer().remove(legacyElapsedKey);
+                countdown.hasLegacyTimer = false;
+            }
+            countdown.activeTicks = nextTicks;
+            item.getPersistentDataContainer().set(activeTicksKey, PersistentDataType.LONG, nextTicks);
         }
     }
 
-    private static final class Countdown {
+    private final class Countdown {
         private final Item item;
-        private long elapsedTicks;
+        private final NamespacedKey waitingKey;
+        private long waitingTicks;
+        private long activeTicks;
+        private boolean hasLegacyTimer;
         private TextDisplay label;
         private Location lastLabelLocation;
         private int lastSeconds;
 
-        private Countdown(Item item, long elapsedTicks) {
+        private Countdown(Item item) {
             this.item = item;
-            this.elapsedTicks = elapsedTicks;
+            waitingKey = waitingKey(item);
+            waitingTicks = waitingTimes.getOrDefault(waitingKey, PersistentDataType.LONG, NOT_STARTED);
+            activeTicks = activeTicks(item);
+            Long legacy = item.getPersistentDataContainer().get(legacyElapsedKey, PersistentDataType.LONG);
+            hasLegacyTimer = legacy != null;
+            if (legacy != null && activeTicks == NOT_STARTED && waitingTicks == NOT_STARTED) {
+                // 0.1.0 stored time since landing, including the hidden period.
+                if (legacy >= labelDelayTicks) {
+                    activeTicks = legacy - labelDelayTicks;
+                } else {
+                    waitingTicks = legacy;
+                }
+            }
+        }
+
+        private boolean readyToShow() {
+            if (waitingTicks == NOT_STARTED && !item.isOnGround()) {
+                return false;
+            }
+            if (++waitingTicks >= labelDelayTicks) {
+                return true;
+            }
+            waitingTimes.set(waitingKey, PersistentDataType.LONG, waitingTicks);
+            return false;
         }
 
         private void show(int seconds) {
