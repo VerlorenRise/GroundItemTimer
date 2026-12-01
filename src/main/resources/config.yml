@@ -1,0 +1,23 @@
+# Задержка появления надписи после первого приземления, в секундах.
+# 0 показывает таймер сразу. Если срок жизни меньше задержки или равен ей,
+# предмет исчезнет без надписи.
+display-delay-seconds: 30
+
+# Полный срок жизни после приземления для предметов без отдельной настройки.
+default-lifetime-seconds: 60
+
+# Полный срок жизни после приземления по материалам, в секундах.
+materials:
+  DIRT: 60
+  NETHERITE_INGOT: 3600
+  NETHERITE_BLOCK: 3600
+  NETHERITE_SCRAP: 3600
+  NETHERITE_SWORD: 3600
+  NETHERITE_PICKAXE: 3600
+  NETHERITE_AXE: 3600
+  NETHERITE_SHOVEL: 3600
+  NETHERITE_HOE: 3600
+  NETHERITE_HELMET: 3600
+  NETHERITE_CHESTPLATE: 3600
+  NETHERITE_LEGGINGS: 3600
+  NETHERITE_BOOTS: 3600
